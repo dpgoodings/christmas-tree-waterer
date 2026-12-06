@@ -22,12 +22,12 @@ All sensing, pump control, and anti-flood failsafes run **locally on the ESP32-C
 
 ## Parts List (BOM)
 
-| Component | Key Specs | Notes |
+| Component | Key Specs | Link / Notes |
 | :--- | :--- | :--- |
 | **ESP32-C3 Super Mini** | 3.3V logic, 5V USB-C, Wi-Fi/BLE | Uses strapping-safe GPIOs (`GPIO 1`, `GPIO 3`, `GPIO 4`) |
-| **Analog Water Level Sensor** | DC 3–5V, `<20 mA`, exposed parallel traces | Powered via `GPIO 3` only during reads |
-| **5V DC Relay Module** | 5V coil, Active-HIGH, COM / NO / NC | Pump wired through **NO** (Normally Open) |
-| **12V Submersible Water Pump** | 12V DC + separate 12V power supply | Keep 12V wiring isolated from ESP32 `GND` |
+| **Analog Water Level Sensor** | DC 3–5V, `<20 mA`, exposed parallel traces | [AliExpress](https://www.aliexpress.com/item/3256807999515146.html) — powered via `GPIO 3` only during reads |
+| **12V Submersible Water Pump** | 12V DC + separate 12V power supply | [AliExpress](https://www.aliexpress.com/item/3256811444493568.html) — keep 12V wiring isolated from ESP32 `GND` |
+| **5V DC Relay Module** | 5V coil, Active-HIGH, COM / NO / NC | [AliExpress](https://www.aliexpress.com/item/3256808377566430.html) — pump wired through **NO** (Normally Open) |
 | **5V USB Power Supply** | 5V 2A+ | Powers the ESP32-C3 and 5V relay coil |
 | **Silicone Tubing** | Sized to pump outlet | Mount outlet **above** max water line (air gap) |
 
