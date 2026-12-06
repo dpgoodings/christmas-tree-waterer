@@ -1,0 +1,80 @@
+# Home Assistant Automation: Christmas Tree Waterer - Alexa Alerts
+# Installed in Home Assistant as `automation.christmas_tree_waterer_alexa_alerts`
+# Announces on Echo Show 5 (8:00 AM - 9:00 PM) when the reservoir runs dry or the ESP32 goes offline.
+
+alias: "Christmas Tree Waterer - Alexa Alerts"
+description: "Announce on Echo Show 5 (8 AM - 9 PM) when the Christmas tree reservoir needs refilling or the waterer goes offline."
+mode: single
+
+triggers:
+  - trigger: state
+    entity_id: switch.christmas_tree_waterer_water_pump
+    to: "on"
+    id: watering
+
+  - trigger: state
+    entity_id: binary_sensor.christmas_tree_waterer_watering_fault_check_reservoir
+    to: "on"
+    id: fault
+
+  - trigger: state
+    entity_id: sensor.christmas_tree_waterer_water_level
+    to: "unavailable"
+    for:
+      minutes: 10
+    id: offline
+
+  # If a fault happened overnight during quiet hours, remind at 8:05 AM
+  - trigger: time
+    at: "08:05:00"
+    id: morning_reminder
+
+conditions:
+  - condition: time
+    after: "08:00:00"
+    before: "21:00:00"
+
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: watering
+        sequence:
+          - action: notify.send_message
+            target:
+              entity_id: notify.dgooding_s_echo_show_5_2nd_gen
+            data:
+              message: "Watering the Christmas tree."
+
+      - conditions:
+          - condition: trigger
+            id: fault
+        sequence:
+          - action: notify.send_message
+            target:
+              entity_id: notify.dgooding_s_echo_show_5_2nd_gen
+            data:
+              message: "Attention: The Christmas tree water reservoir needs to be refilled. Please top up the water jug and tap Reset Fault Lockout."
+
+      - conditions:
+          - condition: trigger
+            id: morning_reminder
+          - condition: state
+            entity_id: binary_sensor.christmas_tree_waterer_watering_fault_check_reservoir
+            state: "on"
+        sequence:
+          - action: notify.send_message
+            target:
+              entity_id: notify.dgooding_s_echo_show_5_2nd_gen
+            data:
+              message: "Good morning reminder: The Christmas tree water reservoir still needs to be refilled."
+
+      - conditions:
+          - condition: trigger
+            id: offline
+        sequence:
+          - action: notify.send_message
+            target:
+              entity_id: notify.dgooding_s_echo_show_5_2nd_gen
+            data:
+              message: "Heads up: The Christmas tree waterer has been offline for 10 minutes. Please check its power or Wi-Fi."

@@ -1,0 +1,351 @@
+esphome:
+  name: christmas-tree-waterer
+  friendly_name: Christmas Tree Waterer
+  comment: Automatic Christmas tree waterer for ESP32-C3 Super Mini
+
+esp32:
+  board: esp32-c3-devkitm-1
+  framework:
+    type: esp-idf
+
+# Enable logging (USB-C CDC serial + wireless logs)
+logger:
+
+# Enable native Home Assistant API
+api:
+
+# Enable Over-The-Air updates
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  # Known ESP32-C3 Super Mini antenna quirk: 8.5dB avoids 'Auth Expired' (13dB+ fails auth)
+  output_power: 8.5dB
+  # Keep Wi-Fi awake for rock-solid Home Assistant connectivity
+  power_save_mode: none
+  manual_ip:
+    static_ip: 192.168.4.150
+    gateway: 192.168.4.1
+    subnet: 255.255.252.0
+    dns1: 192.168.4.1
+
+  # Fallback hotspot if Wi-Fi connection fails
+  ap:
+    ssid: "Tree-Waterer Fallback"
+    password: "treewater123"
+
+captive_portal:
+
+# ============================================================================
+# Globals (Internal State)
+# ============================================================================
+globals:
+  - id: fault_lockout
+    type: bool
+    restore_value: false
+    initial_value: "false"
+
+  - id: start_level_pct
+    type: float
+    restore_value: false
+    initial_value: "0.0"
+
+  - id: pump_elapsed_ms
+    type: int
+    restore_value: false
+    initial_value: "0"
+
+  - id: last_pump_end_ms
+    type: uint32_t
+    restore_value: false
+    initial_value: "0"
+
+  # Persisted calibration endpoints (saved in flash across reboots)
+  - id: dry_cal_voltage
+    type: float
+    restore_value: true
+    initial_value: "0.124"
+
+  - id: full_cal_voltage
+    type: float
+    restore_value: true
+    initial_value: "0.038"
+
+# ============================================================================
+# Hardware Outputs
+# ============================================================================
+output:
+  # Powers the analog water level sensor ONLY during reads (prevents corrosion)
+  - platform: gpio
+    pin: GPIO3
+    id: sensor_power
+
+  # Onboard blue LED on ESP32-C3 Super Mini (active-LOW)
+  - platform: gpio
+    pin:
+      number: GPIO8
+      inverted: true
+      ignore_strapping_warning: true
+    id: status_led_out
+
+# ============================================================================
+# Switches (Relay + Auto Mode)
+# ============================================================================
+switch:
+  # 5V DC Relay controlling the water pump (Active-HIGH)
+  - platform: gpio
+    id: pump_relay
+    name: "Water Pump"
+    icon: "mdi:water-pump"
+    pin:
+      number: GPIO4
+      inverted: false
+    restore_mode: ALWAYS_OFF
+    on_turn_on:
+      - output.turn_on: status_led_out
+      - script.execute: pump_hard_watchdog
+    on_turn_off:
+      - output.turn_off: status_led_out
+      - script.stop: pump_hard_watchdog
+
+  # Toggle automatic watering on/off from Home Assistant
+  - platform: template
+    id: auto_watering
+    name: "Auto Watering"
+    icon: "mdi:pine-tree"
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+
+# ============================================================================
+# Sensors
+# ============================================================================
+sensor:
+  # Analog water level reading (triggered every 1s by read_water_level script)
+  - platform: adc
+    pin: GPIO1
+    id: water_level_voltage
+    name: "Water Level Voltage"
+    attenuation: 0db
+    samples: 5
+    update_interval: never
+    unit_of_measurement: "V"
+    accuracy_decimals: 3
+    filters:
+      - or:
+          - delta: 0.002
+          - heartbeat: 30s
+
+  # Calibrated 0-100% water level (works for normal OR inverted sensors)
+  - platform: template
+    id: water_level_percent
+    name: "Water Level"
+    icon: "mdi:water-percent"
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    update_interval: never
+    filters:
+      - or:
+          - delta: 1.0
+          - heartbeat: 30s
+    lambda: |-
+      float v = id(water_level_voltage).get_raw_state();
+      float dry_v = id(dry_cal_voltage);
+      float full_v = id(full_cal_voltage);
+      if (isnan(v) || fabsf(full_v - dry_v) < 0.005f) return NAN;
+      float pct = (v - dry_v) / (full_v - dry_v) * 100.0f;
+      if (pct < 0.0f) pct = 0.0f;
+      if (pct > 100.0f) pct = 100.0f;
+      return pct;
+
+  # Wi-Fi signal strength for diagnostics
+  - platform: wifi_signal
+    name: "Wi-Fi Signal"
+    update_interval: 60s
+
+binary_sensor:
+  # Turns ON if a pump cycle runs without raising the water level
+  - platform: template
+    id: watering_fault
+    name: "Watering Fault (Check Reservoir)"
+    device_class: problem
+    lambda: |-
+      return id(fault_lockout);
+
+# ============================================================================
+# Calibration & Safety Controls (Adjustable in Home Assistant)
+# ============================================================================
+number:
+  - platform: template
+    id: water_low_threshold
+    name: "Water Low Threshold"
+    icon: "mdi:waves-arrow-up"
+    unit_of_measurement: "%"
+    min_value: 5
+    max_value: 90
+    step: 5
+    initial_value: 30
+    optimistic: true
+    restore_value: true
+
+  - platform: template
+    id: water_high_threshold
+    name: "Water High Threshold"
+    icon: "mdi:waves"
+    unit_of_measurement: "%"
+    min_value: 10
+    max_value: 100
+    step: 5
+    initial_value: 85
+    optimistic: true
+    restore_value: true
+
+  - platform: template
+    id: max_pump_duration
+    name: "Max Pump Duration"
+    icon: "mdi:timer-outline"
+    unit_of_measurement: "s"
+    min_value: 3
+    max_value: 60
+    step: 1
+    initial_value: 15
+    optimistic: true
+    restore_value: true
+
+# ============================================================================
+# Manual Buttons
+# ============================================================================
+button:
+  - platform: template
+    name: "Read Sensor Now"
+    icon: "mdi:water-check"
+    on_press:
+      - script.execute: read_water_level
+
+  - platform: template
+    name: "Reset Fault Lockout"
+    icon: "mdi:lock-reset"
+    on_press:
+      - lambda: |-
+          id(fault_lockout) = false;
+      - logger.log: "Fault lockout cleared by user."
+      - script.execute: read_water_level
+
+  - platform: template
+    name: "Calibrate Empty (0%)"
+    icon: "mdi:water-off"
+    on_press:
+      - script.execute: read_water_level
+      - script.wait: read_water_level
+      - lambda: |-
+          float v = id(water_level_voltage).get_raw_state();
+          if (!isnan(v)) {
+            id(dry_cal_voltage) = v;
+            ESP_LOGI("waterer", "Calibrated EMPTY (0%%) = %.3f V", v);
+          }
+      - component.update: water_level_percent
+
+  - platform: template
+    name: "Calibrate Full (100%)"
+    icon: "mdi:water"
+    on_press:
+      - script.execute: read_water_level
+      - script.wait: read_water_level
+      - lambda: |-
+          float v = id(water_level_voltage).get_raw_state();
+          if (!isnan(v)) {
+            id(full_cal_voltage) = v;
+            ESP_LOGI("waterer", "Calibrated FULL (100%%) = %.3f V", v);
+          }
+      - component.update: water_level_percent
+
+# ============================================================================
+# Continuous Check (Every 1 Second)
+# ============================================================================
+interval:
+  - interval: 1s
+    startup_delay: 5s
+    then:
+      - if:
+          condition:
+            not:
+              script.is_running: run_pump_cycle
+          then:
+            - script.execute: check_and_water
+
+# ============================================================================
+# Local Autonomous Watering & Failsafe Scripts
+# ============================================================================
+script:
+  # 1. Pulse sensor VCC ON (~20ms), sample ADC, compute %, then power OFF immediately
+  - id: read_water_level
+    mode: queued
+    then:
+      - output.turn_on: sensor_power
+      - delay: 15ms
+      - component.update: water_level_voltage
+      - component.update: water_level_percent
+      - delay: 5ms
+      - output.turn_off: sensor_power
+
+  # 2. Independent watchdog: guarantees relay can NEVER stay on past max duration
+  - id: pump_hard_watchdog
+    mode: restart
+    then:
+      - delay: !lambda 'return (int(id(max_pump_duration).state) + 2) * 1000;'
+      - logger.log: "WATCHDOG: Forcing pump OFF after max duration."
+      - switch.turn_off: pump_relay
+
+  # 3. Check water level every 1s and start a fill cycle if needed (with 10s settle cooldown)
+  - id: check_and_water
+    mode: single
+    then:
+      - script.execute: read_water_level
+      - script.wait: read_water_level
+      - if:
+          condition:
+            and:
+              - switch.is_on: auto_watering
+              - lambda: 'return !id(fault_lockout);'
+              - lambda: 'return (millis() - id(last_pump_end_ms) > 10000UL) || (id(last_pump_end_ms) == 0);'
+              - lambda: 'return id(water_level_percent).get_raw_state() < id(water_low_threshold).state;'
+          then:
+            - script.execute: run_pump_cycle
+
+  # 4. Run pump until target reached or max duration exceeded (polls every 300ms while pumping)
+  - id: run_pump_cycle
+    mode: single
+    then:
+      - lambda: |-
+          id(start_level_pct) = id(water_level_percent).get_raw_state();
+          id(pump_elapsed_ms) = 0;
+          ESP_LOGI("waterer", "Water low (%.0f%% < %.0f%%). Starting pump...",
+                   id(start_level_pct), id(water_low_threshold).state);
+      - switch.turn_on: pump_relay
+      - while:
+          condition:
+            and:
+              - switch.is_on: pump_relay
+              - lambda: 'return id(pump_elapsed_ms) < int(id(max_pump_duration).state) * 1000;'
+              - lambda: 'return id(water_level_percent).get_raw_state() < id(water_high_threshold).state;'
+          then:
+            - delay: 300ms
+            - lambda: 'id(pump_elapsed_ms) += 300;'
+            - script.execute: read_water_level
+            - script.wait: read_water_level
+      - switch.turn_off: pump_relay
+      - lambda: |-
+          id(last_pump_end_ms) = millis();
+          float end_pct = id(water_level_percent).get_raw_state();
+          float high_pct = id(water_high_threshold).state;
+          if (end_pct >= high_pct) {
+            ESP_LOGI("waterer", "Target water level reached (%.0f%%).", end_pct);
+          } else if (end_pct < id(start_level_pct) + 15.0f) {
+            ESP_LOGW("waterer", "FAULT: Level did not rise (%.0f%% -> %.0f%%). Locking out pump.",
+                     id(start_level_pct), end_pct);
+            id(fault_lockout) = true;
+          } else {
+            ESP_LOGI("waterer", "Max pump time reached; level rose %.0f%% -> %.0f%%. Cooling down 10s.",
+                     id(start_level_pct), end_pct);
+          }
